@@ -232,7 +232,7 @@ fun MoreScreen(vm: AppViewModel, ask: AskAction, pad: PaddingValues, go: (Screen
         item { NavCard(Icons.Filled.Science, Screen.Beta, if (vm.betaConfig.enabled) "Round ${vm.betaConfig.releaseId} is LIVE" else "No active beta round") { go(Screen.Beta) } }
         item {
             StudioCard(title = "Session & security") {
-                StatLine("Server", vm.api.baseUrl.removePrefix("https://"))
+                StatLine("Panel", vm.api.baseUrl.removePrefix("http://").removePrefix("https://"))
                 StatLine("Protection", "Passkey + TOTP + fingerprint")
                 StatLine("Auto-lock", "30 s in background")
                 StatLine("Last sync", vm.lastSync?.let { java.text.DateFormat.getTimeInstance().format(java.util.Date(it)) } ?: "—")

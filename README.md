@@ -12,7 +12,15 @@ App nativa (Kotlin + Jetpack Compose) del panel **A Little Off the Shelf · Live
    la clave se invalida y hay que entrar de nuevo con clave + 2FA.
 
 Además: bloqueo automático tras 30 s en segundo plano, sin capturas de pantalla (`FLAG_SECURE`), sin copias de
-seguridad en la nube, solo HTTPS en la versión release, el token nunca se guarda en claro y caduca a los 7 días.
+seguridad en la nube, el token nunca se guarda en claro en el teléfono y caduca a los 7 días.
+
+## Conexión: el panel corre en tu PC
+El LiveOpsDashboard corre local en tu PC (`Dev_Panel_ALittleOffTheShelf.bat` o `npm start`, puerto 3080).
+La app se conecta a él por la red Wi-Fi: en el login toca **Find panel on Wi-Fi** y busca el PC automáticamente,
+o escribe su IP (por ejemplo `192.168.1.20`, se asume `http://` y el puerto 3080).
+- El teléfono y el PC tienen que estar en la misma red Wi-Fi.
+- La primera vez Windows puede preguntar si permite a Node.js en redes privadas: acepta, o abre el puerto 3080 en el firewall.
+- La conexión es `http://` dentro de tu red, igual que el panel en el navegador. Úsalo en redes de confianza.
 
 ## Secciones
 | Pestaña | Qué hace |
@@ -33,17 +41,16 @@ Queda en el panel de escritorio: *Staff Access & Security* (telemetría del due�
 cd LiveOpsDashboard
 node server.js --setup-2fa
 ```
-Copia `ADMIN_TOTP_SECRET=...` a las variables de entorno de Render (o a `.env`), agrega el mismo secreto a tu app
-autenticadora y reinicia. El panel web también pedirá el código desde ese momento.
+Copia la línea `ADMIN_TOTP_SECRET=...` al archivo `.env` del LiveOpsDashboard, agrega el mismo secreto a tu app
+autenticadora y reinicia el panel. El panel web también pedirá el código desde ese momento.
 
 ## Compilar
 - **Android Studio**: abrir esta carpeta → *Run*. Requiere JDK 17 y Android SDK 35.
 - **Línea de comandos**: `gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
 - **GitHub Actions**: `.github/workflows/build-apk.yml` compila debug y release y deja los APK como artefacto.
 
-La versión debug permite `http://` para probar contra el panel local (`http://IP-de-tu-PC:3080`).
-La release solo acepta HTTPS. La URL del servidor se cambia en la pantalla de login (toca la franja de estado).
-La URL que viene prellenada se define en `app/build.gradle.kts` (`DEFAULT_SERVER_URL`).
+La dirección del panel se cambia en la pantalla de login (toca la franja de estado). El puerto por defecto está en
+`app/build.gradle.kts` (`DEFAULT_SERVER_PORT`).
 
 Para distribuir la release, crea tu propio keystore y reemplaza `signingConfig` en `app/build.gradle.kts`
 (hoy firma con la clave debug para poder instalarla de inmediato).

@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.alots.liveops.BuildConfig
 import com.alots.liveops.data.ApiClient
 import com.alots.liveops.data.ApiException
+import com.alots.liveops.data.LanDiscovery
 import com.alots.liveops.model.BetaCode
 import com.alots.liveops.model.BetaConfig
 import com.alots.liveops.model.Broadcast
@@ -70,6 +71,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
         private set
     var busy by mutableStateOf(false)
         private set
+    var searching by mutableStateOf(false)
+        private set
     var authError by mutableStateOf<String?>(null)
     private var mfaToken: String? = null
     private var pendingToken: String? = null
@@ -123,7 +126,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-        if (authState == AuthState.NeedsLogin) checkHealth()
+        if (authState == AuthState.NeedsLogin) {
+            if (api.baseUrl.isBlank()) findServerOnWifi() else checkHealth()
+        }
     }
 
     override fun onCleared() {
@@ -161,15 +166,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
     // ======================================================================================
 
     fun applyServerUrl() {
-        val normalized = ApiClient.normalizeBaseUrl(serverUrl)
+        val normalized = ApiClient.normalizeBaseUrl(serverUrl, BuildConfig.DEFAULT_SERVER_PORT)
         serverUrl = normalized
         if (normalized != api.baseUrl) {
             api = ApiClient(normalized) { sessionToken }
         }
     }
 
+    /** Busca el PC que corre el panel en la misma red Wi-Fi (puerto 3080). */
+    fun findServerOnWifi() {
+        if (searching) return
+        viewModelScope.launch {
+            searching = true
+            health = Health(false, false, false, "Searching your Wi-Fi for the Live-Ops panel…")
+            try {
+                if (LanDiscovery.localIpv4(getApplication()) == null) {
+                    health = Health(false, false, false, "Connect the phone to the same Wi-Fi as the PC running the panel.")
+                    return@launch
+                }
+                val found = LanDiscovery.find(getApplication(), BuildConfig.DEFAULT_SERVER_PORT)
+                if (found.isEmpty()) {
+                    health = Health(
+                        false, false, false,
+                        "Panel not found on this Wi-Fi. Is it running (npm start) and is port ${BuildConfig.DEFAULT_SERVER_PORT} allowed in the PC firewall?",
+                    )
+                } else {
+                    serverUrl = found.first()
+                    checkHealth()
+                }
+            } finally {
+                searching = false
+            }
+        }
+    }
+
     fun checkHealth() {
         applyServerUrl()
+        if (api.baseUrl.isBlank()) {
+            health = Health(false, false, false, "Enter your PC's address, e.g. 192.168.1.20")
+            return
+        }
         viewModelScope.launch {
             health = null
             health = try {
@@ -181,9 +217,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
                     configured = h.optBoolean("configured"),
                     message = when {
                         !h.optBoolean("hasPassword") -> "Server has no ADMIN_PASSWORD set."
-                        !twoFactor -> "2FA is not enabled on this server. Run `node server.js --setup-2fa` and set ADMIN_TOTP_SECRET."
-                        !h.optBoolean("hasSupabase") -> "Online · 2FA on · Supabase not configured"
-                        else -> "Online · 2FA enabled · ${h.s("githubRepo")}"
+                        !twoFactor -> "2FA is off on the panel. Run `node server.js --setup-2fa` on the PC and add ADMIN_TOTP_SECRET to .env."
+                        !h.optBoolean("hasSupabase") -> "Panel found · 2FA on · Supabase not configured"
+                        else -> "Panel found · 2FA enabled"
                     },
                 )
             } catch (e: ApiException) {
@@ -195,6 +231,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
     fun submitPassword(password: String) {
         if (password.isBlank()) { authError = "Enter the administrator passkey."; return }
         applyServerUrl()
+        if (api.baseUrl.isBlank()) { authError = "Set the panel address first (Find on Wi-Fi or type your PC's IP)."; return }
         viewModelScope.launch {
             busy = true; authError = null
             try {

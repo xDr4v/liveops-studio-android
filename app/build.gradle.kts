@@ -14,8 +14,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
-        // URL que aparece prellenada en el primer inicio (se puede cambiar en la pantalla de login).
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://cozy-bookstore-liveops.onrender.com\"")
+        // El panel corre en tu PC (npm start, puerto 3080). La app lo busca en la red Wi-Fi o se escribe a mano.
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"\"")
+        buildConfigField("int", "DEFAULT_SERVER_PORT", "3080")
     }
 
     buildTypes {

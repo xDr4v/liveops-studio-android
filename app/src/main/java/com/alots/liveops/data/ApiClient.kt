@@ -64,9 +64,18 @@ class ApiClient(baseUrl: String, private val tokenProvider: () -> String?) {
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        fun normalizeBaseUrl(raw: String): String {
+        /**
+         * "192.168.1.20" -> "http://192.168.1.20:3080". El panel corre en un PC de la red local, así que sin
+         * esquema se asume http y, sin puerto, el 3080 de server.js.
+         */
+        fun normalizeBaseUrl(raw: String, defaultPort: Int = 3080): String {
             var u = raw.trim().trimEnd('/')
-            if (u.isNotEmpty() && !u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+            if (u.isEmpty()) return u
+            if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                u = "http://$u"
+                val hostPart = u.removePrefix("http://").substringBefore('/')
+                if (!hostPart.contains(':')) u = u.replaceFirst(hostPart, "$hostPart:$defaultPort")
+            }
             return u
         }
     }

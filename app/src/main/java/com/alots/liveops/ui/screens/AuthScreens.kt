@@ -152,7 +152,7 @@ fun LoginScreen(vm: AppViewModel, activity: FragmentActivity) {
 private fun PasswordStep(vm: AppViewModel) {
     var password by rememberSaveable { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
-    var editServer by rememberSaveable { mutableStateOf(false) }
+    var editServer by rememberSaveable { mutableStateOf(vm.serverUrl.isBlank()) }
 
     StepDots(0)
 
@@ -183,14 +183,19 @@ private fun PasswordStep(vm: AppViewModel) {
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(h?.message ?: "Checking server configuration…", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink700)
-            Text(vm.serverUrl, fontSize = 11.sp, color = Palette.Ink400, fontFamily = FontFamily.Monospace, maxLines = 1)
+            Text(vm.serverUrl.ifBlank { "No panel address yet" }, fontSize = 11.sp, color = Palette.Ink400, fontFamily = FontFamily.Monospace, maxLines = 1)
         }
         Text(if (editServer) "Done" else "Edit", color = Palette.Brass700, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 
     if (editServer) {
-        StudioField(vm.serverUrl, { vm.serverUrl = it }, "Server URL", keyboardType = KeyboardType.Uri, monospace = true, placeholder = "https://your-panel.onrender.com")
+        StudioButton("Find panel on Wi-Fi", { vm.findServerOnWifi() }, kind = BtnKind.Brass, loading = vm.searching, modifier = Modifier.fillMaxWidth())
+        StudioField(vm.serverUrl, { vm.serverUrl = it }, "PC address", keyboardType = KeyboardType.Uri, monospace = true, placeholder = "192.168.1.20  (port 3080 by default)")
         StudioButton("Check connection", { vm.checkHealth() }, kind = BtnKind.Ghost, small = true)
+        Text(
+            "The panel runs on your PC (Dev_Panel_ALittleOffTheShelf.bat / npm start). Phone and PC must be on the same Wi-Fi.",
+            fontSize = 11.5.sp, color = Palette.Ink500,
+        )
     }
 
     OutlinedTextField(
