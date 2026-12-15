@@ -13,7 +13,7 @@ import androidx.fragment.app.FragmentActivity
 import com.alots.liveops.ui.AppViewModel
 import com.alots.liveops.ui.AuthState
 import com.alots.liveops.ui.screens.LockScreen
-import com.alots.liveops.ui.screens.LoginScreen
+import com.alots.liveops.ui.screens.SetupScreen
 import com.alots.liveops.ui.screens.StudioShell
 import com.alots.liveops.ui.theme.LiveOpsTheme
 
@@ -35,7 +35,7 @@ class MainActivity : FragmentActivity() {
                     label = "auth",
                 ) { state ->
                     when (state) {
-                        AuthState.NeedsLogin -> LoginScreen(vm, this@MainActivity)
+                        AuthState.Setup -> SetupScreen(vm, this@MainActivity)
                         AuthState.Locked -> LockScreen(vm, this@MainActivity)
                         AuthState.Unlocked -> StudioShell(vm)
                     }

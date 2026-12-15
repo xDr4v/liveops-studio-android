@@ -1,5 +1,7 @@
 package com.alots.liveops.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -60,7 +65,8 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.alots.liveops.R
 import com.alots.liveops.ui.AppViewModel
-import com.alots.liveops.ui.LoginStep
+import com.alots.liveops.ui.SetupStep
+import com.alots.liveops.ui.UnlockStep
 import com.alots.liveops.ui.components.BtnKind
 import com.alots.liveops.ui.components.StudioButton
 import com.alots.liveops.ui.components.StudioField
@@ -95,7 +101,7 @@ private fun AuthFrame(content: @Composable () -> Unit) {
             )
             Spacer(Modifier.height(4.dp))
             Text("A Little Off the Shelf", fontFamily = Fredoka, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, color = Palette.Brass300, textAlign = TextAlign.Center)
-            Text("Live-Ops Studio · Android", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+            Text("Live-Ops Studio · standalone", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
             Spacer(Modifier.height(22.dp))
             Column(
                 Modifier
@@ -128,7 +134,7 @@ private fun ErrorText(msg: String?) {
 @Composable
 private fun StepDots(step: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf("Passkey", "2FA code", "Fingerprint").forEachIndexed { i, label ->
+        listOf("Supabase", "2FA", "Fingerprint").forEachIndexed { i, label ->
             val active = i <= step
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (active) Palette.Brass500 else Palette.Sunken))
             Text(label, fontSize = 11.sp, fontWeight = if (i == step) FontWeight.Bold else FontWeight.Normal, color = if (active) Palette.Ink700 else Palette.Ink400)
@@ -137,123 +143,112 @@ private fun StepDots(step: Int) {
     }
 }
 
+/** Primera vez: credenciales de Supabase -> secreto 2FA verificado -> huella. */
 @Composable
-fun LoginScreen(vm: AppViewModel, activity: FragmentActivity) {
+fun SetupScreen(vm: AppViewModel, activity: FragmentActivity) {
     AuthFrame {
-        when (vm.loginStep) {
-            LoginStep.Password -> PasswordStep(vm)
-            LoginStep.Code -> CodeStep(vm)
-            LoginStep.Enroll -> EnrollStep(vm, activity)
+        when (vm.setupStep) {
+            SetupStep.Connect -> ConnectStep(vm)
+            SetupStep.TwoFactor -> TwoFactorStep(vm)
+            SetupStep.Fingerprint -> EnrollStep(vm, activity)
         }
     }
 }
 
 @Composable
-private fun PasswordStep(vm: AppViewModel) {
-    var password by rememberSaveable { mutableStateOf("") }
-    var show by remember { mutableStateOf(false) }
-    var editServer by rememberSaveable { mutableStateOf(vm.serverUrl.isBlank()) }
-
+private fun ConnectStep(vm: AppViewModel) {
+    var showKey by remember { mutableStateOf(false) }
     StepDots(0)
-
-    // Franja de estado del servidor (como #loginHealthStrip en la web)
-    val h = vm.health
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Palette.Tint)
-            .clickable { editServer = !editServer }
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (h == null) {
-            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = Palette.Brass500)
-        } else {
-            Box(
-                Modifier.size(10.dp).clip(CircleShape).background(
-                    when {
-                        !h.reachable -> Palette.Crimson600
-                        !h.twoFactor -> Palette.Amber500
-                        else -> Palette.Emerald500
-                    },
-                ),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(h?.message ?: "Checking server configuration…", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink700)
-            Text(vm.serverUrl.ifBlank { "No panel address yet" }, fontSize = 11.sp, color = Palette.Ink400, fontFamily = FontFamily.Monospace, maxLines = 1)
-        }
-        Text(if (editServer) "Done" else "Edit", color = Palette.Brass700, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    }
-
-    if (editServer) {
-        StudioButton("Find panel on Wi-Fi", { vm.findServerOnWifi() }, kind = BtnKind.Brass, loading = vm.searching, modifier = Modifier.fillMaxWidth())
-        StudioField(vm.serverUrl, { vm.serverUrl = it }, "PC address", keyboardType = KeyboardType.Uri, monospace = true, placeholder = "192.168.1.20  (port 3080 by default)")
-        StudioButton("Check connection", { vm.checkHealth() }, kind = BtnKind.Ghost, small = true)
-        Text(
-            "The panel runs on your PC (Dev_Panel_ALittleOffTheShelf.bat / npm start). Phone and PC must be on the same Wi-Fi.",
-            fontSize = 11.5.sp, color = Palette.Ink500,
-        )
-    }
-
+    Text("Standalone studio", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900)
+    Text(
+        "This app works on its own, without your PC. It talks straight to the same Supabase project as the game and the desktop panel. " +
+            "Copy the two values from the panel's .env file.",
+        fontSize = 13.sp, color = Palette.Ink700,
+    )
+    StudioField(vm.draftUrl, { vm.draftUrl = it }, "SUPABASE_URL", keyboardType = KeyboardType.Uri, monospace = true, placeholder = "https://xxxx.supabase.co")
     OutlinedTextField(
-        value = password,
-        onValueChange = { password = it },
-        label = { Text("Administrator Passkey") },
+        value = vm.draftKey,
+        onValueChange = { vm.draftKey = it },
+        label = { Text("SUPABASE_KEY") },
         singleLine = true,
-        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-        keyboardActions = KeyboardActions(onGo = { vm.submitPassword(password) }),
+        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         trailingIcon = {
-            IconButton(onClick = { show = !show }) {
-                Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = "Show passkey", tint = Palette.Ink500)
+            IconButton(onClick = { showKey = !showKey }) {
+                Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = "Show key", tint = Palette.Ink500)
             }
         },
+        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
         colors = studioFieldColors(),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth(),
     )
+    StudioField(vm.draftRepo, { vm.draftRepo = it }, "GitHub releases repo", monospace = true)
     ErrorText(vm.authError)
-    StudioButton(
-        "Continue",
-        onClick = { vm.submitPassword(password) },
-        loading = vm.busy,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Text(
-        "Access needs three keys: your passkey, a 2FA code from your authenticator app, and your fingerprint on this phone.",
-        fontSize = 12.sp, color = Palette.Ink500,
-    )
+    StudioButton("Test connection & continue", { vm.testConnection() }, loading = vm.busy, modifier = Modifier.fillMaxWidth())
+    Text("Keys are encrypted with a fingerprint-bound key from this phone's secure hardware. They never leave the phone.", fontSize = 12.sp, color = Palette.Ink500)
 }
 
 @Composable
-private fun CodeStep(vm: AppViewModel) {
+private fun TwoFactorStep(vm: AppViewModel) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var code by rememberSaveable { mutableStateOf("") }
+    var usingExisting by rememberSaveable { mutableStateOf(false) }
+    var existing by rememberSaveable { mutableStateOf("") }
+
     StepDots(1)
-    Text("Two-factor verification", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900)
-    Text("Open Google Authenticator, Aegis or 1Password and enter the 6-digit code for A Little Off the Shelf.", fontSize = 13.5.sp, color = Palette.Ink700)
+    Text("Two-factor code", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900)
+    if (!usingExisting) {
+        Text("Add this secret to Google Authenticator, Aegis or 1Password, then type the 6-digit code it shows.", fontSize = 13.sp, color = Palette.Ink700)
+        Text(
+            vm.draftSecret.chunked(4).joinToString(" "),
+            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Palette.Forest700, textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Palette.Tint)
+                .padding(12.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudioButton("Open authenticator", {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(vm.otpauthUri))) }
+                    .onFailure { vm.notify("No authenticator app found. Copy the secret instead.", true) }
+            }, kind = BtnKind.Brass, small = true, modifier = Modifier.weight(1f))
+            StudioButton("Copy secret", {
+                clipboard.setText(AnnotatedString(vm.draftSecret))
+            }, kind = BtnKind.Ghost, small = true, modifier = Modifier.weight(1f))
+        }
+        TextButton(onClick = { usingExisting = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Use the same secret as my PC panel (ADMIN_TOTP_SECRET)", color = Palette.Brass700, fontSize = 12.5.sp)
+        }
+    } else {
+        Text("Paste ADMIN_TOTP_SECRET from the panel's .env so one authenticator entry works for both.", fontSize = 13.sp, color = Palette.Ink700)
+        StudioField(existing, { existing = it; vm.useExistingSecret(it) }, "ADMIN_TOTP_SECRET", monospace = true)
+        TextButton(onClick = { usingExisting = false; vm.useNewSecret() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Generate a new secret instead", color = Palette.Brass700, fontSize = 12.5.sp)
+        }
+    }
+    CodeField(code, { code = it; if (it.length == 6) vm.verifySetupCode(it) }) { vm.verifySetupCode(code) }
+    ErrorText(vm.authError)
+    StudioButton("Verify code", { vm.verifySetupCode(code) }, enabled = code.length == 6, modifier = Modifier.fillMaxWidth())
+    TextButton(onClick = { vm.backToConnect() }, modifier = Modifier.fillMaxWidth()) { Text("Back", color = Palette.Ink500) }
+}
+
+@Composable
+private fun CodeField(code: String, onChange: (String) -> Unit, onDone: () -> Unit) {
     OutlinedTextField(
         value = code,
-        onValueChange = { v ->
-            code = v.filter { it.isDigit() }.take(6)
-            if (code.length == 6 && !vm.busy) vm.submitCode(code)
-        },
+        onValueChange = { v -> onChange(v.filter { it.isDigit() }.take(6)) },
         singleLine = true,
         placeholder = { Text("••••••", fontSize = 28.sp, color = Palette.Ink400, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 30.sp, letterSpacing = 10.sp, textAlign = TextAlign.Center, color = Palette.Ink900, fontWeight = FontWeight.Bold),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { vm.submitCode(code) }),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
         colors = studioFieldColors(),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth(),
     )
-    ErrorText(vm.authError)
-    StudioButton("Verify code", { vm.submitCode(code) }, loading = vm.busy, enabled = code.length == 6, modifier = Modifier.fillMaxWidth())
-    TextButton(onClick = { vm.restartLogin() }, modifier = Modifier.fillMaxWidth()) {
-        Text("Back to passkey", color = Palette.Ink500)
-    }
 }
 
 @Composable
@@ -261,16 +256,13 @@ private fun EnrollStep(vm: AppViewModel, activity: FragmentActivity) {
     StepDots(2)
     Text("Lock it to your fingerprint", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900)
     Text(
-        "Your session key is created inside this phone's secure hardware and only opens with your fingerprint. " +
-            "If fingerprints on the phone change, the session is wiped automatically.",
+        "Supabase keys and the 2FA secret are encrypted with a key created inside this phone's secure hardware that only opens with your fingerprint. " +
+            "If fingerprints on the phone change, the vault is wiped automatically.",
         fontSize = 13.5.sp, color = Palette.Ink700,
     )
-    FingerprintBadge(onClick = { vm.enrollFingerprint(activity) }, busy = vm.busy)
+    FingerprintBadge(onClick = { vm.finishSetup(activity) }, busy = vm.busy)
     ErrorText(vm.authError)
-    StudioButton("Activate fingerprint", { vm.enrollFingerprint(activity) }, kind = BtnKind.Brass, loading = vm.busy, modifier = Modifier.fillMaxWidth())
-    TextButton(onClick = { vm.restartLogin() }, modifier = Modifier.fillMaxWidth()) {
-        Text("Cancel", color = Palette.Ink500)
-    }
+    StudioButton("Activate fingerprint", { vm.finishSetup(activity) }, kind = BtnKind.Brass, loading = vm.busy, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -293,15 +285,25 @@ private fun FingerprintBadge(onClick: () -> Unit, busy: Boolean) {
 @Composable
 fun LockScreen(vm: AppViewModel, activity: FragmentActivity) {
     // Abre el diálogo de huella apenas aparece la pantalla.
-    LaunchedEffect(Unit) { vm.unlock(activity) }
+    LaunchedEffect(Unit) { vm.unlockWithFingerprint(activity) }
     AuthFrame {
-        Text("Studio locked", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-        Text("Touch the sensor to unlock your Live-Ops session.", fontSize = 13.5.sp, color = Palette.Ink700, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-        FingerprintBadge(onClick = { vm.unlock(activity) }, busy = vm.busy)
-        ErrorText(vm.authError)
-        StudioButton("Unlock with fingerprint", { vm.unlock(activity) }, kind = BtnKind.Brass, loading = vm.busy, modifier = Modifier.fillMaxWidth())
-        TextButton(onClick = { vm.signOut() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Sign out and use passkey + 2FA", color = Palette.Ink500)
+        when (vm.unlockStep) {
+            UnlockStep.Fingerprint -> {
+                Text("Studio locked", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                Text("Step 1 of 2 · touch the sensor.", fontSize = 13.5.sp, color = Palette.Ink700, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                FingerprintBadge(onClick = { vm.unlockWithFingerprint(activity) }, busy = vm.busy)
+                ErrorText(vm.authError)
+                StudioButton("Unlock with fingerprint", { vm.unlockWithFingerprint(activity) }, kind = BtnKind.Brass, loading = vm.busy, modifier = Modifier.fillMaxWidth())
+            }
+            UnlockStep.Code -> {
+                var code by remember { mutableStateOf("") }
+                Text("Two-factor code", style = MaterialTheme.typography.titleLarge, color = Palette.Ink900, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                Text("Step 2 of 2 · enter the 6-digit code from your authenticator.", fontSize = 13.5.sp, color = Palette.Ink700, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                CodeField(code, { code = it; if (it.length == 6) { vm.submitUnlockCode(it); code = "" } }) { vm.submitUnlockCode(code); code = "" }
+                ErrorText(vm.authError)
+                StudioButton("Unlock", { vm.submitUnlockCode(code); code = "" }, enabled = code.length == 6, modifier = Modifier.fillMaxWidth())
+                TextButton(onClick = { vm.cancelUnlock() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel", color = Palette.Ink500) }
+            }
         }
     }
 }

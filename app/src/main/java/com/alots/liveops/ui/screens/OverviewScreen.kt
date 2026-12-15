@@ -232,15 +232,15 @@ fun MoreScreen(vm: AppViewModel, ask: AskAction, pad: PaddingValues, go: (Screen
         item { NavCard(Icons.Filled.Science, Screen.Beta, if (vm.betaConfig.enabled) "Round ${vm.betaConfig.releaseId} is LIVE" else "No active beta round") { go(Screen.Beta) } }
         item {
             StudioCard(title = "Session & security") {
-                StatLine("Panel", vm.api.baseUrl.removePrefix("http://").removePrefix("https://"))
-                StatLine("Protection", "Passkey + TOTP + fingerprint")
+                StatLine("Supabase", vm.supabaseHost.substringBefore('.'))
+                StatLine("Protection", "Fingerprint + 2FA code (on-device)")
                 StatLine("Auto-lock", "30 s in background")
                 StatLine("Last sync", vm.lastSync?.let { java.text.DateFormat.getTimeInstance().format(java.util.Date(it)) } ?: "—")
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudioButton("Lock now", { vm.lock() }, kind = BtnKind.Ghost, modifier = Modifier.weight(1f))
-                    StudioButton("Sign out", {
-                        ask(ActionRequest("Sign out of this phone?", "The encrypted session is erased. Next time you'll need your passkey, a 2FA code and your fingerprint.", "Sign out", danger = true) { vm.signOut() })
+                    StudioButton("Erase vault", {
+                        ask(ActionRequest("Erase the studio from this phone?", "Deletes the encrypted Supabase keys and 2FA secret. You'll need to set it up again.", "Erase", danger = true) { vm.signOut() })
                     }, kind = BtnKind.Danger, modifier = Modifier.weight(1f))
                 }
             }

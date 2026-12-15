@@ -12,10 +12,9 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
-import com.alots.liveops.BuildConfig
-import com.alots.liveops.data.ApiClient
+import com.alots.liveops.data.BackendConfig
+import com.alots.liveops.data.LocalBackend
 import com.alots.liveops.data.ApiException
-import com.alots.liveops.data.LanDiscovery
 import com.alots.liveops.model.BetaCode
 import com.alots.liveops.model.BetaConfig
 import com.alots.liveops.model.Broadcast
@@ -30,6 +29,7 @@ import com.alots.liveops.model.s
 import com.alots.liveops.security.BiometricException
 import com.alots.liveops.security.Biometrics
 import com.alots.liveops.security.SessionVault
+import com.alots.liveops.security.Totp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -40,14 +40,13 @@ import java.util.Date
 import java.util.Locale
 
 sealed interface AuthState {
-    data object NeedsLogin : AuthState
+    data object Setup : AuthState
     data object Locked : AuthState
     data object Unlocked : AuthState
 }
 
-enum class LoginStep { Password, Code, Enroll }
-
-data class Health(val reachable: Boolean, val twoFactor: Boolean, val configured: Boolean, val message: String)
+enum class SetupStep { Connect, TwoFactor, Fingerprint }
+enum class UnlockStep { Fingerprint, Code }
 
 data class Toast(val text: String, val error: Boolean, val id: Long = SystemClock.elapsedRealtimeNanos())
 
@@ -55,27 +54,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
 
     private val vault = SessionVault(app)
 
-    /** Token descifrado: solo en memoria y solo mientras la app está desbloqueada. */
-    private var sessionToken: String? = null
-
-    var api = ApiClient(vault.serverUrl ?: BuildConfig.DEFAULT_SERVER_URL) { sessionToken }
-        private set
+    /** Backend en memoria (con las credenciales descifradas) solo mientras la app está desbloqueada. */
+    private var backend: LocalBackend? = null
+    private val api: LocalBackend get() = backend ?: throw ApiException(401, "Studio is locked.")
 
     // ---------------- Auth ----------------
-    var authState by mutableStateOf<AuthState>(if (vault.hasStoredSession()) AuthState.Locked else AuthState.NeedsLogin)
+    var authState by mutableStateOf<AuthState>(if (vault.isConfigured()) AuthState.Locked else AuthState.Setup)
         private set
-    var loginStep by mutableStateOf(LoginStep.Password)
+    var setupStep by mutableStateOf(SetupStep.Connect)
         private set
-    var serverUrl by mutableStateOf(api.baseUrl)
-    var health by mutableStateOf<Health?>(null)
+    var unlockStep by mutableStateOf(UnlockStep.Fingerprint)
         private set
     var busy by mutableStateOf(false)
         private set
-    var searching by mutableStateOf(false)
-        private set
     var authError by mutableStateOf<String?>(null)
-    private var mfaToken: String? = null
-    private var pendingToken: String? = null
+    var supabaseHost by mutableStateOf("")
+        private set
+
+    // Datos de la configuración inicial (solo en memoria hasta cifrarlos con la huella)
+    var draftUrl by mutableStateOf("")
+    var draftKey by mutableStateOf("")
+    var draftRepo by mutableStateOf("xDr4v/CozyBookstore-Updates")
+    var draftSecret by mutableStateOf("")
+        private set
+    private var setupVerifiedStep: Long = -1
+
+    // Secretos descifrados con la huella, esperando el código 2FA
+    private var pendingSecrets: JSONObject? = null
 
     // ---------------- UI feedback ----------------
     var toast by mutableStateOf<Toast?>(null)
@@ -126,9 +131,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-        if (authState == AuthState.NeedsLogin) {
-            if (api.baseUrl.isBlank()) findServerOnWifi() else checkHealth()
-        }
     }
 
     override fun onCleared() {
@@ -162,96 +164,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
     }
 
     // ======================================================================================
-    // Login: clave -> código 2FA -> huella (cifra el token) -> desbloqueado
+    // Configuración inicial: Supabase -> secreto 2FA (verificado) -> huella
     // ======================================================================================
 
-    fun applyServerUrl() {
-        val normalized = ApiClient.normalizeBaseUrl(serverUrl, BuildConfig.DEFAULT_SERVER_PORT)
-        serverUrl = normalized
-        if (normalized != api.baseUrl) {
-            api = ApiClient(normalized) { sessionToken }
-        }
-    }
-
-    /** Busca el PC que corre el panel en la misma red Wi-Fi (puerto 3080). */
-    fun findServerOnWifi() {
-        if (searching) return
-        viewModelScope.launch {
-            searching = true
-            health = Health(false, false, false, "Searching your Wi-Fi for the Live-Ops panel…")
-            try {
-                if (LanDiscovery.localIpv4(getApplication()) == null) {
-                    health = Health(false, false, false, "Connect the phone to the same Wi-Fi as the PC running the panel.")
-                    return@launch
-                }
-                val found = LanDiscovery.find(getApplication(), BuildConfig.DEFAULT_SERVER_PORT)
-                if (found.isEmpty()) {
-                    health = Health(
-                        false, false, false,
-                        "Panel not found on this Wi-Fi. Is it running (npm start) and is port ${BuildConfig.DEFAULT_SERVER_PORT} allowed in the PC firewall?",
-                    )
-                } else {
-                    serverUrl = found.first()
-                    checkHealth()
-                }
-            } finally {
-                searching = false
-            }
-        }
-    }
-
-    fun checkHealth() {
-        applyServerUrl()
-        if (api.baseUrl.isBlank()) {
-            health = Health(false, false, false, "Enter your PC's address, e.g. 192.168.1.20")
+    fun testConnection() {
+        val url = draftUrl.trim().trimEnd('/')
+        val key = draftKey.trim()
+        if (!url.startsWith("https://") || key.isBlank()) {
+            authError = "Enter SUPABASE_URL (https://…supabase.co) and SUPABASE_KEY from the panel's .env."
             return
         }
         viewModelScope.launch {
-            health = null
-            health = try {
-                val h = api.get("/health")
-                val twoFactor = h.optBoolean("twoFactor")
-                Health(
-                    reachable = true,
-                    twoFactor = twoFactor,
-                    configured = h.optBoolean("configured"),
-                    message = when {
-                        !h.optBoolean("hasPassword") -> "Server has no ADMIN_PASSWORD set."
-                        !twoFactor -> "2FA is off on the panel. Run `node server.js --setup-2fa` on the PC and add ADMIN_TOTP_SECRET to .env."
-                        !h.optBoolean("hasSupabase") -> "Panel found · 2FA on · Supabase not configured"
-                        else -> "Panel found · 2FA enabled"
-                    },
-                )
-            } catch (e: ApiException) {
-                Health(false, false, false, e.message ?: "Server unreachable")
-            }
-        }
-    }
-
-    fun submitPassword(password: String) {
-        if (password.isBlank()) { authError = "Enter the administrator passkey."; return }
-        applyServerUrl()
-        if (api.baseUrl.isBlank()) { authError = "Set the panel address first (Find on Wi-Fi or type your PC's IP)."; return }
-        viewModelScope.launch {
             busy = true; authError = null
             try {
-                val h = health
-                if (h == null || !h.reachable || !h.twoFactor) {
-                    // Revalida por si el usuario cambió la URL
-                    val fresh = api.get("/health")
-                    if (!fresh.optBoolean("twoFactor")) {
-                        authError = "This app requires 2FA. Enable it on the server first (ADMIN_TOTP_SECRET)."
-                        return@launch
-                    }
-                }
-                val res = api.post("/api/login", JSONObject().put("password", password))
-                if (res.optBoolean("mfaRequired")) {
-                    mfaToken = res.s("mfaToken")
-                    loginStep = LoginStep.Code
-                } else {
-                    // El servidor devolvió sesión sin 2FA: la app no la acepta.
-                    authError = "The server didn't ask for a 2FA code. Enable ADMIN_TOTP_SECRET on the server."
-                }
+                LocalBackend(BackendConfig(url, key, draftRepo.trim())).ping()
+                draftUrl = url
+                if (draftSecret.isBlank()) draftSecret = Totp.newSecret()
+                setupStep = SetupStep.TwoFactor
             } catch (e: ApiException) {
                 authError = e.message
             } finally {
@@ -260,92 +189,117 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
         }
     }
 
-    fun submitCode(code: String) {
-        val clean = code.filter { it.isDigit() }
-        if (clean.length != 6) { authError = "Enter the 6-digit code from your authenticator."; return }
-        val ticket = mfaToken ?: run { restartLogin(); return }
-        viewModelScope.launch {
-            busy = true; authError = null
-            try {
-                val res = api.post("/api/login/2fa", JSONObject().put("mfaToken", ticket).put("code", clean))
-                pendingToken = res.s("token")
-                mfaToken = null
-                vault.serverUrl = api.baseUrl
-                loginStep = LoginStep.Enroll
-            } catch (e: ApiException) {
-                authError = e.message
-                if (e.restart) restartLogin(keepError = true)
-            } finally {
-                busy = false
-            }
-        }
+    fun useNewSecret() { draftSecret = Totp.newSecret(); setupVerifiedStep = -1 }
+
+    fun useExistingSecret(secret: String) { draftSecret = Totp.clean(secret); setupVerifiedStep = -1 }
+
+    val otpauthUri get() = Totp.otpauthUri(draftSecret)
+
+    fun verifySetupCode(code: String) {
+        if (!Totp.isValidSecret(draftSecret)) { authError = "That 2FA secret looks too short."; return }
+        val step = Totp.verify(draftSecret, code, -1)
+        if (step == null) { authError = "Code doesn't match. Check the phone's clock and the secret in your authenticator."; return }
+        setupVerifiedStep = step
+        authError = null
+        setupStep = SetupStep.Fingerprint
     }
 
-    fun restartLogin(keepError: Boolean = false) {
-        mfaToken = null
-        pendingToken = null
-        loginStep = LoginStep.Password
-        if (!keepError) authError = null
-    }
+    fun backToConnect() { setupStep = SetupStep.Connect; authError = null }
 
-    /** Pide la huella para cifrar el token recién obtenido con una clave nueva del Keystore. */
-    fun enrollFingerprint(activity: FragmentActivity) {
-        val token = pendingToken ?: run { restartLogin(); return }
+    /** Cifra Supabase + secreto 2FA con una clave nueva del Keystore ligada a la huella. */
+    fun finishSetup(activity: FragmentActivity) {
         Biometrics.unavailableReason(activity)?.let { authError = it; return }
         viewModelScope.launch {
             busy = true; authError = null
             try {
-                val cipher = Biometrics.authenticate(
-                    activity,
-                    "Protect Live-Ops Studio",
-                    "Confirm your fingerprint to lock this session to your phone",
-                    vault.newEncryptCipher(),
-                )
-                vault.storeToken(cipher, token)
-                pendingToken = null
-                sessionToken = token
-                loginStep = LoginStep.Password
-                onUnlocked()
+                val cipher = Biometrics.authenticate(activity, "Protect Live-Ops Studio", "Your fingerprint will be required every time", vault.newEncryptCipher())
+                val cfg = BackendConfig(draftUrl, draftKey.trim(), draftRepo.trim().ifBlank { "xDr4v/CozyBookstore-Updates" })
+                vault.store(cipher, cfg.toJson().put("totpSecret", draftSecret))
+                vault.recordSuccess(setupVerifiedStep) // el código usado en la configuración no vuelve a servir
+                draftKey = ""; draftSecret = ""
+                openStudio(cfg)
                 notify("Welcome to A Little Off the Shelf · Live-Ops Studio!")
             } catch (e: BiometricException) {
                 if (!e.userCancelled) authError = e.message
             } catch (e: Exception) {
-                authError = "Couldn't secure the session: ${e.message}"
+                authError = "Couldn't secure the vault: ${e.message}"
             } finally {
                 busy = false
             }
         }
     }
 
-    fun unlock(activity: FragmentActivity) {
+    // ======================================================================================
+    // Desbloqueo: huella (descifra la bóveda) -> código 2FA
+    // ======================================================================================
+
+    fun unlockWithFingerprint(activity: FragmentActivity) {
         if (busy) return
+        val locked = vault.lockedForMs()
+        if (locked > 0) { authError = "Too many wrong 2FA codes. Try again in ${(locked / 60000) + 1} min."; return }
         Biometrics.unavailableReason(activity)?.let { authError = it; return }
         val cipher = vault.decryptCipherOrNull()
         if (cipher == null) {
-            authError = "Fingerprints on this phone changed, so the saved session was wiped. Sign in again with passkey + 2FA."
-            authState = AuthState.NeedsLogin
-            checkHealth()
+            authError = "Fingerprints on this phone changed, so the vault was wiped. Set the studio up again."
+            resetToSetup()
             return
         }
         viewModelScope.launch {
             busy = true; authError = null
             try {
-                val authorized = Biometrics.authenticate(activity, "Unlock Live-Ops Studio", "Use your fingerprint", cipher)
-                sessionToken = vault.readToken(authorized)
-                onUnlocked()
+                val ok = Biometrics.authenticate(activity, "Unlock Live-Ops Studio", "Use your fingerprint", cipher)
+                pendingSecrets = vault.read(ok)
+                unlockStep = UnlockStep.Code
             } catch (e: BiometricException) {
                 if (!e.userCancelled) authError = e.message
             } catch (e: Exception) {
-                vault.clearSession()
-                authError = "Saved session couldn't be opened. Sign in again."
-                authState = AuthState.NeedsLogin
+                authError = "Vault couldn't be opened: ${e.message}"
             } finally {
                 busy = false
             }
         }
     }
 
-    private fun onUnlocked() {
+    fun submitUnlockCode(code: String) {
+        val secrets = pendingSecrets ?: run { unlockStep = UnlockStep.Fingerprint; return }
+        val locked = vault.lockedForMs()
+        if (locked > 0) {
+            pendingSecrets = null; unlockStep = UnlockStep.Fingerprint
+            authError = "Too many wrong 2FA codes. Try again in ${(locked / 60000) + 1} min."
+            return
+        }
+        val step = Totp.verify(secrets.optString("totpSecret"), code, vault.lastUsedStep)
+        if (step == null) {
+            val wiped = vault.recordFailure()
+            when {
+                wiped -> {
+                    authError = "Too many wrong 2FA codes: the vault was erased for safety. Set the studio up again."
+                    resetToSetup()
+                }
+                vault.lockedForMs() > 0 -> {
+                    pendingSecrets = null; unlockStep = UnlockStep.Fingerprint
+                    authError = "Too many wrong 2FA codes. Locked for 15 minutes."
+                }
+                else -> authError = "Invalid or already used code (${SessionVault.MAX_TOTAL_FAILS - vault.totalFailures} tries left before the vault is erased)."
+            }
+            return
+        }
+        vault.recordSuccess(step)
+        pendingSecrets = null
+        authError = null
+        openStudio(BackendConfig.from(secrets))
+    }
+
+    fun cancelUnlock() {
+        pendingSecrets = null
+        unlockStep = UnlockStep.Fingerprint
+        authError = null
+    }
+
+    private fun openStudio(cfg: BackendConfig) {
+        backend = LocalBackend(cfg)
+        supabaseHost = cfg.supabaseUrl.removePrefix("https://")
+        unlockStep = UnlockStep.Fingerprint
         authState = AuthState.Unlocked
         backgroundAt = 0L
         refreshAll(showToast = false)
@@ -354,28 +308,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
 
     fun lock() {
         pollJob?.cancel()
-        sessionToken = null
-        authState = if (vault.hasStoredSession()) AuthState.Locked else AuthState.NeedsLogin
+        backend = null
+        pendingSecrets = null
+        unlockStep = UnlockStep.Fingerprint
+        authState = if (vault.isConfigured()) AuthState.Locked else AuthState.Setup
     }
 
-    /** Olvida la sesión del teléfono (hay que volver a entrar con clave + 2FA). */
+    /** Borra la bóveda del teléfono (credenciales de Supabase y secreto 2FA). */
     fun signOut() {
-        pollJob?.cancel()
-        sessionToken = null
-        vault.clearSession()
-        restartLogin()
-        authState = AuthState.NeedsLogin
-        checkHealth()
+        lock()
+        resetToSetup()
     }
 
-    private fun sessionExpired() {
-        pollJob?.cancel()
-        sessionToken = null
-        vault.clearSession()
-        restartLogin()
-        authState = AuthState.NeedsLogin
-        authError = "Session expired or was revoked. Sign in again."
-        checkHealth()
+    private fun resetToSetup() {
+        vault.wipe()
+        backend = null
+        pendingSecrets = null
+        setupStep = SetupStep.Connect
+        unlockStep = UnlockStep.Fingerprint
+        authState = AuthState.Setup
     }
 
     /** Ejecuta una llamada a la API con manejo uniforme de errores. */
@@ -384,8 +335,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
             try {
                 block()
             } catch (e: ApiException) {
-                if (e.status == 401 && authState == AuthState.Unlocked) sessionExpired()
-                else notify(if (label != null) "$label: ${e.message}" else e.message ?: "Error", true)
+                if (authState == AuthState.Unlocked) notify(if (label != null) "$label: ${e.message}" else e.message ?: "Error", true)
             }
         }
     }
@@ -400,9 +350,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleOb
             while (isActive) {
                 delay(POLL_MS)
                 if (authState != AuthState.Unlocked) break
-                runCatching { loadPlayersInternal() }.onFailure {
-                    if (it is ApiException && it.status == 401) { sessionExpired(); return@launch }
-                }
+                runCatching { loadPlayersInternal() }
             }
         }
     }

@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  El panel Live-Ops corre en un PC de la red local (http://IP-del-PC:3080), sin HTTPS.
-  Se permite http:// para poder conectarse a él. Solo CAs del sistema si algún día se usa HTTPS.
--->
+<!-- La app habla directo con Supabase y GitHub: solo HTTPS y solo CAs del sistema (ignora certificados instalados por el usuario). -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
